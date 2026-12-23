@@ -22,7 +22,7 @@ const flag = (name, fallback) => {
   return fallback;
 };
 
-export const ADDON_VERSION = '1.3.0';
+export const ADDON_VERSION = '1.4.0';
 
 export const config = Object.freeze({
   port: positiveInt('PORT', 7860),

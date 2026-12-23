@@ -18,6 +18,7 @@ const { splitDialogue, toUnits, withName } = await import('../src/speakers/units
 const { countMentions, shortNames } = await import('../src/speakers/names.js');
 const { addNames, namesToShow } = await import('../src/speakers/addNames.js');
 const { displayNames, findSpeakers } = await import('../src/speakers/findSpeakers.js');
+const { agreeOnSpeakers, toTurns } = await import('../src/speakers/agree.js');
 const { toCharacters } = await import('../src/speakers/tmdb.js');
 const { handleRequest } = await import('../src/http/router.js');
 
@@ -28,7 +29,7 @@ test('a dialogue is two units, a sentence over two rows is one', () => {
   assert.deepEqual(splitDialogue('Hi.\n- Hello.'), ['Hi.', '- Hello.']);
   assert.deepEqual(splitDialogue('I never\nsaid that.'), ['I never\nsaid that.']);
   assert.deepEqual(splitDialogue('- I never\nsaid that.'), ['- I never\nsaid that.']);
-  assert.equal(withName('- مرحبا', 'سامي'), '- سامي: مرحبا');
+  assert.equal(withName('- مرحبا', 'سامي'), '- \u2063سامي:\u2063 مرحبا');
 });
 
 test('sounds, music and signs have no speaker; labels are noticed', () => {
@@ -59,21 +60,45 @@ test('names go to the right half, or nowhere when the halves are gone', () => {
   const originals = ['- Hi.\n- Hello.', '- Yes.\n- No.', 'Fine.'];
   const units = toUnits(originals.map((text, i) => cue(i + 1, text)));
   const shown = ['Sam', 'Max', 'Sam', 'Max', 'Sam'];
-  assert.deepEqual(addNames(['- A\n- B', 'A B', 'C'], originals, units, shown), ['- Sam: A\n- Max: B', 'A B', 'Sam: C']);
+  assert.deepEqual(addNames(['- A\n- B', 'A B', 'C'], originals, units, shown), ['- \u2063Sam:\u2063 A\n- \u2063Max:\u2063 B', 'A B', '\u2063Sam:\u2063 C']);
+  const own = ['JOHN: Wait!', 'Note: hot'];
+  assert.deepEqual(addNames(own, own, toUnits(own.map((text, i) => cue(i + 1, text))), [null, null]), ['\u2063JOHN:\u2063 Wait!', 'Note: hot']);
+});
+
+const says = (who, same = false) => ({ who, same });
+
+test('a name cannot change in the middle of a sentence or a speech', () => {
+  const units = toUnits([cue(1, 'When you are out there,'), cue(2, 'you listen to me.'), cue(3, 'Dreams make good stories.'), cue(4, 'But this is real.'), cue(5, 'I know.')]);
+  const first = [says(0), says(1), says(0, true), says(0, true), says(1)];
+  const second = [says(0), says(0, true), says(0, true), says(0, true), says(1)];
+  assert.deepEqual(toTurns(units, [first, second]), [[0, 1, 2, 3], [4]]);
+  assert.deepEqual(agreeOnSpeakers(units, [first, second]), [0, 0, 0, 0, 1]);
+});
+
+test('two rounds that disagree name nobody; one lost round leaves the other', () => {
+  const units = toUnits([cue(1, 'Yes.'), cue(2, 'No.'), cue(20, 'Go.')]);
+  assert.deepEqual(agreeOnSpeakers(units, [[says(0), says(1), says(2)], [says(1), says(1), says(-1)]]), [-1, 1, -1]);
+  assert.deepEqual(agreeOnSpeakers(units, [[says(0), says(1), says(2)], [null, null, null]]), [0, 1, 2]);
+});
+
+test('files without punctuation or capitals are not taken for one long sentence', () => {
+  const plain = toUnits(['where are you', 'over here', 'come out', 'make me'].map((text, i) => cue(i + 1, text)));
+  assert.equal(toTurns(plain, []).length, 4);
+  const dialogue = toUnits([cue(1, 'Wait,'), cue(2, '- what?\n- nothing.'), cue(3, 'Fine.'), cue(4, 'Go.'), cue(5, 'Now.')]);
+  assert.equal(toTurns(dialogue, []).length, 6);
 });
 
 test('only sure answers count, and one lost batch does not lose the rest', async () => {
-  const units = toUnits(Array.from({ length: 500 }, (_, i) => cue(1, `line ${i}`)));
+  const units = toUnits(Array.from({ length: 500 }, (_, i) => cue(1, `Line ${i}.`)));
   let calls = 0;
   const ask = async ({ user }) => {
     const { lines } = JSON.parse(user);
     if (++calls === 2) throw new Error('limit');
-    return lines.map((line, i) => ({ id: line.id, who: i === 1 ? 9 : 1, sure: i === 0 ? 'no' : 'yes' }));
+    return lines.map((line) => ({ id: line.id, same: 'no', who: line.text === 'Line 1.' ? 9 : 1, sure: line.text === 'Line 0.' ? 'no' : 'yes' }));
   };
   const { who, failed, batches } = await findSpeakers(units, { characters: [{ name: 'Sam', gender: 'm' }], ask });
-  assert.deepEqual([failed, batches], [1, 3]);
+  assert.deepEqual([failed, batches], [1, 6]);
   assert.deepEqual(who.slice(0, 4), [-1, -1, 0, 0]);
-  assert.equal(who[240], -1);
   assert.equal(who[499], 0);
   await assert.rejects(findSpeakers(units, { characters: [], ask: async () => { throw new Error('down'); } }), /down/);
   const names = await displayNames([{ name: 'Sam' }, { name: 'Max' }], [], { target: { name: 'Arabic' }, ask: async () => [{ n: 1, short: 'سام:' }] });
@@ -95,7 +120,7 @@ function fakeGemini(body) {
   if (system.startsWith('You work out who')) {
     asked.push('speakers');
     if (!namesWork) return new Response('no', { status: 403 });
-    answer = request.lines.map((line, i) => ({ id: line.id, who: [1, 2, 1, 1][i], sure: 'yes' }));
+    answer = request.lines.map((line, i) => ({ id: line.id, same: 'no', who: [1, 2, 1, 1][i], sure: 'yes' }));
   } else if (system.startsWith('These are the characters')) {
     asked.push('names');
     answer = [{ n: 1, short: 'سام' }, { n: 2, short: 'ماكس' }];
@@ -127,7 +152,7 @@ test('the menu offers names, and picking them gives them', async (t) => {
   const { subtitles } = await (await fetch(`${base}/subtitles/movie/tt0000001.json`)).json();
   assert.deepEqual(subtitles.map((s) => s.lang), ['ara', 'Arabic - AI translation with names', 'English - AI speaker names']);
   assert.equal(subtitles[1].id.replace('names-', 'ai-'), subtitles[0].id);
-  const file = async (i) => (await (await fetch(subtitles[i].url)).text()).trim().replace(/[\u202A-\u202E]/g, '');
+  const file = async (i) => (await (await fetch(subtitles[i].url)).text()).trim().replace(/[\u202A-\u202E\u2063]/g, '');
 
   // Names cannot be had: the subtitle comes without them, and is not kept like that.
   namesWork = false;
@@ -145,7 +170,7 @@ test('the menu offers names, and picking them gives them', async (t) => {
   assert.match(english, /Sam: Where were you, Max\?/);
   assert.match(english, /- Max: At home\.\n- Sam: Liar!/);
   assert.match(english, /\n\[door slams\]/);
-  assert.deepEqual(asked, ['names', 'speakers', 'speakers'], 'no second translation');
+  assert.deepEqual(asked, ['names', 'speakers', 'speakers', 'speakers', 'speakers'], 'no second translation');
 
   asked = [];
   assert.equal(await file(1), arabic);

@@ -3,6 +3,7 @@
 
 import { createSemaphore } from '../util/semaphore.js';
 import { NAMES_SCHEMA, SPEAKER_SCHEMA, buildNamesRequest, buildSpeakerRequest } from './speakerPrompt.js';
+import { agreeOnSpeakers } from './agree.js';
 import { countMentions, distinct, shortNames } from './names.js';
 
 // Larger than a translation batch: the answers are short, a longer stretch of
@@ -14,24 +15,28 @@ const AFTER = 6;
 // As in translate/lineIds.js: ids that do not follow each other can only be copied.
 const unitIds = (count) => Array.from({ length: count }, (_, i) => 100 + ((i * 37 + 11) % 1009));
 
-const runLimited = createSemaphore(2);
+const runLimited = createSemaphore(3);
 
-/**
- * @param {Function} ask (request, schema) => Promise<Array>
- * @returns {Promise<{who:number[], failed:number, batches:number}>}
- *   who[i] = position in `characters`, or -1 when nobody is named
- */
-export async function findSpeakers(units, { show, characters, ask }) {
-  const who = new Array(units.length).fill(-1);
-  const starts = Array.from({ length: Math.ceil(units.length / BATCH) }, (_, i) => i * BATCH);
+/** Where the batches of a round begin. The second round is cut elsewhere, so no line is near an edge twice. */
+const startsOf = (count, round) => {
+  const starts = [0];
+  for (let at = round ? BATCH / 2 : BATCH; at < count; at += BATCH) starts.push(at);
+  return count ? starts : [];
+};
+
+/** One round of questions over the whole file. */
+async function askRound(round, units, { show, characters, ask }) {
+  const answers = new Array(units.length).fill(null);
+  const starts = startsOf(units.length, round);
   const texts = units.map((unit) => unit.text);
   let failed = 0;
   let lastError = null;
 
   await Promise.all(
-    starts.map((start) =>
+    starts.map((start, n) =>
       runLimited(async () => {
-        const batch = units.slice(start, start + BATCH);
+        const end = starts[n + 1] ?? units.length;
+        const batch = units.slice(start, end);
         const ids = unitIds(batch.length);
         const request = buildSpeakerRequest({
           show,
@@ -39,7 +44,7 @@ export async function findSpeakers(units, { show, characters, ask }) {
           units: batch,
           ids,
           before: texts.slice(Math.max(0, start - BEFORE), start),
-          after: texts.slice(start + BATCH, start + BATCH + AFTER),
+          after: texts.slice(end, end + AFTER),
         });
         let items;
         try {
@@ -52,15 +57,30 @@ export async function findSpeakers(units, { show, characters, ask }) {
         const lineOf = new Map(ids.map((id, line) => [id, line]));
         for (const item of items) {
           const line = lineOf.get(Number(item?.id));
-          const n = Number(item?.who);
-          if (line === undefined || item.sure !== 'yes' || !Number.isInteger(n) || n < 1 || n > characters.length) continue;
-          if (batch[line].speech) who[start + line] = n - 1;
+          if (line === undefined) continue;
+          const n = Number(item.who);
+          const known = item.sure === 'yes' && Number.isInteger(n) && n >= 1 && n <= characters.length;
+          answers[start + line] = { same: item.same === 'yes', who: known ? n - 1 : -1 };
         }
       }),
     ),
   );
-  if (starts.length && failed === starts.length) throw lastError;
-  return { who, failed, batches: starts.length };
+  return { answers, failed, batches: starts.length, lastError };
+}
+
+/**
+ * Asked twice, because one answer is far too sure of itself: a model that is
+ * guessing seldom guesses the same twice. agreeOnSpeakers decides what is kept.
+ * @param {Function} ask (request, schema) => Promise<Array>
+ * @returns {Promise<{who:number[], failed:number, batches:number}>}
+ *   who[i] = position in `characters`, or -1 when nobody is named
+ */
+export async function findSpeakers(units, context) {
+  const rounds = await Promise.all([askRound(0, units, context), askRound(1, units, context)]);
+  const failed = rounds.reduce((sum, round) => sum + round.failed, 0);
+  const batches = rounds.reduce((sum, round) => sum + round.batches, 0);
+  if (batches && failed === batches) throw rounds[0].lastError;
+  return { who: agreeOnSpeakers(units, rounds.map((round) => round.answers)), failed, batches };
 }
 
 /** The name to show for each character. English needs no translating, so nobody is asked. */

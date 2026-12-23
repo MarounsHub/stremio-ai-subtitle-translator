@@ -23,7 +23,7 @@ import { ensureTranslation } from './translationJobs.js';
 import { needsUpgrade } from './upgradePolicy.js';
 
 // Part of the stored file's name: raise it when the method changes, and files are made again.
-const METHOD = 'names1';
+const METHOD = 'names2';
 const MAX_CUES = 6_000;
 
 const inFlight = new Map(); // key -> Promise

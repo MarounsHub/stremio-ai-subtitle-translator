@@ -48,8 +48,18 @@ export function toUnits(cues) {
   });
 }
 
+/**
+ * Set around every name that is shown. Nothing draws it, so other players show
+ * the plain name; an app that knows it can tell a name from words that only
+ * look like one ("Note: be careful").
+ */
+export const NAME_MARK = '\u2063';
+
 /** Puts the name after the dash, if there is one. */
 export const withName = (text, name) => {
   const dash = DASH.exec(text)?.[0] ?? '';
-  return `${dash}${name}: ${text.slice(dash.length).trimStart()}`;
+  return `${dash}${NAME_MARK}${name}:${NAME_MARK} ${text.slice(dash.length).trimStart()}`;
 };
+
+/** Marks a name the file already had ("JOHN: Wait!"). */
+export const markLabel = (text) => text.replace(/^(\s*[-\u2010-\u2015]?\s*)([^:\n]{1,30}:)(?=\s)/, `$1${NAME_MARK}$2${NAME_MARK}`);

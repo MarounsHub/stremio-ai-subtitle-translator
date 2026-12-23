@@ -1,7 +1,7 @@
 // Writes the names into the subtitles.
 
 import { wrapLine } from '../srt/wrap.js';
-import { splitDialogue, withName } from './units.js';
+import { markLabel, splitDialogue, withName } from './units.js';
 
 // After this much silence the name is shown again, even for the same person.
 const NEW_SCENE_SECONDS = 10;
@@ -24,13 +24,17 @@ export function namesToShow(units, who, names) {
   });
 }
 
+// The file says it itself; the name only has to be marked.
+const OWN_LABEL = Symbol('own label');
+
 /**
  * @param {string[]} texts what is shown, one per subtitle: the translation, or the original
  * @param {string[]} originals the texts the units were made from
  */
 export function addNames(texts, originals, units, shown) {
   const perCue = texts.map(() => []);
-  units.forEach((unit, i) => perCue[unit.cue].push(shown[i]));
+  units.forEach((unit, i) => perCue[unit.cue].push(unit.labelled && unit.speech ? OWN_LABEL : shown[i]));
+  const put = (text, name) => (name === OWN_LABEL ? markLabel(text) : name ? withName(text, name) : text);
 
   return texts.map((text, i) => {
     const names = perCue[i];
@@ -39,8 +43,9 @@ export function addNames(texts, originals, units, shown) {
       const parts = splitDialogue(text);
       // The translation merged or split the dialogue: there is no telling which half is whose.
       if (parts.length !== names.length) return text;
-      return parts.map((part, k) => (names[k] ? withName(part, names[k]) : part)).join('\n');
+      return parts.map((part, k) => put(part, names[k])).join('\n');
     }
+    if (names[0] === OWN_LABEL) return markLabel(text);
     // A break that was only put there to fit the screen moves along with the longer text.
     const joined = originals[i].includes('\n') ? text : text.replace(/\n/g, ' ');
     return wrapLine(withName(joined, names[0]));
