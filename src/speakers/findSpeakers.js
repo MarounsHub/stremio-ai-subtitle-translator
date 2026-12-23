@@ -25,7 +25,7 @@ const startsOf = (count, round) => {
 };
 
 /** One round of questions over the whole file. */
-async function askRound(round, units, { show, characters, ask }) {
+async function askRound(round, units, { show, characters, ask, onAnswer = () => {} }) {
   const answers = new Array(units.length).fill(null);
   const starts = startsOf(units.length, round);
   const texts = units.map((unit) => unit.text);
@@ -49,6 +49,7 @@ async function askRound(round, units, { show, characters, ask }) {
         let items;
         try {
           items = await ask(request, SPEAKER_SCHEMA);
+          onAnswer();
         } catch (error) {
           failed++;
           lastError = error;
@@ -71,11 +72,15 @@ async function askRound(round, units, { show, characters, ask }) {
 /**
  * Asked twice, because one answer is far too sure of itself: a model that is
  * guessing seldom guesses the same twice. agreeOnSpeakers decides what is kept.
- * @param {Function} ask (request, schema) => Promise<Array>
+ * @param {object} context
+ * @param {Function} context.ask (request, schema) => Promise<Array>
+ * @param {(batches:number) => void} [context.onStart] how many requests it will take
+ * @param {() => void} [context.onAnswer] one of them was answered
  * @returns {Promise<{who:number[], failed:number, batches:number}>}
  *   who[i] = position in `characters`, or -1 when nobody is named
  */
 export async function findSpeakers(units, context) {
+  context.onStart?.(startsOf(units.length, 0).length + startsOf(units.length, 1).length);
   const rounds = await Promise.all([askRound(0, units, context), askRound(1, units, context)]);
   const failed = rounds.reduce((sum, round) => sum + round.failed, 0);
   const batches = rounds.reduce((sum, round) => sum + round.batches, 0);

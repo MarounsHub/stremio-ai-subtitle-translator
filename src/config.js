@@ -22,7 +22,7 @@ const flag = (name, fallback) => {
   return fallback;
 };
 
-export const ADDON_VERSION = '1.4.0';
+export const ADDON_VERSION = '1.5.0';
 
 export const config = Object.freeze({
   port: positiveInt('PORT', 7860),
@@ -80,6 +80,9 @@ export const config = Object.freeze({
   // languages it would be listed once for each of them.
   speakerNamesEnglish: flag('SPEAKER_NAMES_ENGLISH', false),
   tmdbApiKey: env('TMDB_API_KEY'),
+  // Who is speaking takes more thought than translating, so it can have a
+  // stronger (and slower) model of its own.
+  namesModel: env('NAMES_MODEL') || env('GEMINI_MODEL') || 'gemini-3.1-flash-lite',
 
   // Where existing Hebrew subtitles are looked up besides OpenSubtitles: the
   // public Wizdom addon. Used only when the target language is Hebrew.

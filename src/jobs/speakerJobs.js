@@ -5,6 +5,7 @@
 // limit, and running into that would make the translation itself worse.
 
 import { createHash } from 'node:crypto';
+import { config } from '../config.js';
 import { cacheGet, cacheSet } from '../cache/diskCache.js';
 import { fetchCharacters } from '../context/anilist.js';
 import { fetchTitle } from '../context/cinemeta.js';
@@ -23,15 +24,24 @@ import { ensureTranslation } from './translationJobs.js';
 import { needsUpgrade } from './upgradePolicy.js';
 
 // Part of the stored file's name: raise it when the method changes, and files are made again.
-const METHOD = 'names2';
+const METHOD = 'names3';
 const MAX_CUES = 6_000;
 
 const inFlight = new Map(); // key -> Promise
 
+// Every line is asked about twice, so a few requests that failed leave few
+// gaps. A file with more than this share missing is shown but not stored.
+const MAX_FAILED_SHARE = 0.2;
+
+const progress = new Map(); // key -> { videoId, version, done, of }
+
+/** What is being worked on, for /status. */
+export const namesInProgress = () => [...progress.values()];
+
 /** @param {'translated'|'original'} version */
 export const namedKey = (source, version) =>
   createHash('sha1')
-    .update(`${METHOD}|${version === 'original' ? 'original' : keyScope(target.code)}|${source.url}`)
+    .update(`${METHOD}|${config.namesModel}|${version === 'original' ? 'original' : keyScope(target.code)}|${source.url}`)
     .digest('hex')
     .slice(0, 24);
 
@@ -66,7 +76,7 @@ async function plainVersion(source, version, video) {
   return buildSrt(parseSubtitles(await downloadSource(source.url)));
 }
 
-async function produce(source, version, video) {
+async function produce(key, source, version, video) {
   const startedAt = Date.now();
   const translation = version === 'translated' ? await ensureTranslation(source, { priority: 'interactive', video }) : null;
   const cues = parseSubtitles(await downloadSource(source.url));
@@ -80,7 +90,17 @@ async function produce(source, version, video) {
   const units = toUnits(cues);
   const originals = cues.map((cue) => cue.text);
   const names = await displayNames(characters, originals, { show, target: version === 'translated' ? target : null, ask: askGemini });
-  const { who, failed, batches } = await findSpeakers(units, { show, characters, ask: askGemini });
+  const state = { videoId: video.videoId, version, done: 0, of: 0 };
+  progress.set(key, state);
+  const { who, failed, batches } = await findSpeakers(units, {
+    show,
+    characters,
+    ask: askGemini,
+    onStart: (count) => {
+      state.of = count;
+    },
+    onAnswer: () => state.done++,
+  });
 
   const texts = translation ? translatedTexts(translation.srt, cues) : originals;
   const shown = namesToShow(units, who, names);
@@ -91,6 +111,7 @@ async function produce(source, version, video) {
   const spoken = units.filter((unit) => unit.speech).length;
   const meta = {
     version,
+    model: config.namesModel,
     videoId: video.videoId,
     characters: characters.length,
     spoken,
@@ -101,8 +122,8 @@ async function produce(source, version, video) {
     createdAt: new Date().toISOString(),
   };
   logEvent('named', { ...meta, ms: Date.now() - startedAt });
-  // A file with holes in it, or on top of a translation that will be redone, is used now but not kept.
-  const keep = !failed && !(translation && needsUpgrade(translation.meta));
+  // A file with many holes in it, or on top of a translation that will be redone, is used now but not kept.
+  const keep = failed <= batches * MAX_FAILED_SHARE && !(translation && needsUpgrade(translation.meta));
   return { srt, meta, keep };
 }
 
@@ -111,12 +132,15 @@ function ensureNamed(source, version, video) {
   const running = inFlight.get(key);
   if (running) return running;
 
-  const job = produce(source, version, video)
+  const job = produce(key, source, version, video)
     .then(async (made) => {
       if (made.keep) await cacheSet(key, made.srt, made.meta);
       return made;
     })
-    .finally(() => inFlight.delete(key));
+    .finally(() => {
+      inFlight.delete(key);
+      progress.delete(key);
+    });
   job.catch((error) => logEvent('names-failed', { videoId: video.videoId, version, error: error.message }));
   inFlight.set(key, job);
   return job;

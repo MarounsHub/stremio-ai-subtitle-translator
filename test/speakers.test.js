@@ -11,6 +11,7 @@ process.env.GEMINI_API_KEY = 'gemini-key';
 process.env.TMDB_API_KEY = 'tmdb-key';
 process.env.SPEAKER_NAMES = 'on';
 process.env.SPEAKER_NAMES_ENGLISH = 'on';
+process.env.NAMES_MODEL = 'names-model';
 process.env.HINT_FILES = '0';
 process.env.CACHE_DIR = mkdtempSync(path.join(tmpdir(), 'names-'));
 
@@ -105,12 +106,35 @@ test('only sure answers count, and one lost batch does not lose the rest', async
   assert.deepEqual(names, ['سام', '']);
 });
 
+test('a request that failed is the only one asked again', async () => {
+  const { askGemini } = await import('../src/speakers/askGemini.js');
+  const before = globalThis.fetch;
+  let calls = 0;
+  let down = true;
+  globalThis.fetch = async (url, init) => {
+    calls++;
+    const text = JSON.parse(init.body).contents[0].parts[0].text;
+    if (down && text === 'b') return new Response('no', { status: 403 });
+    return Response.json({ candidates: [{ content: { parts: [{ text: '[{"id":1}]' }] } }] });
+  };
+  try {
+    const all = () => Promise.allSettled(['a', 'b', 'c'].map((user) => askGemini({ system: 's', user }, {})));
+    assert.deepEqual((await all()).map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled']);
+    down = false;
+    assert.deepEqual((await all()).map((r) => r.status), ['fulfilled', 'fulfilled', 'fulfilled']);
+    assert.equal(calls, 4);
+  } finally {
+    globalThis.fetch = before;
+  }
+});
+
 // --- the whole way, with the outside world faked ------------------------
 
 const SOURCE = 'https://subs5.strem.io/en/download/1';
 const SRT = `1\n00:00:01,000 --> 00:00:02,000\nWhere were you, Max?\n\n2\n00:00:02,000 --> 00:00:03,000\n- At home.\n- Liar!\n\n3\n00:00:03,000 --> 00:00:04,000\n[door slams]\n`;
 let namesWork = true;
 let asked = [];
+let models = new Set();
 const realFetch = globalThis.fetch;
 
 function fakeGemini(body) {
@@ -139,7 +163,12 @@ globalThis.fetch = async (input, init) => {
   if (url.includes('cinemeta')) return Response.json({ meta: { name: 'Film', year: '2020', genres: ['Drama'] } });
   if (url.includes('/3/find/tt0000001')) return Response.json({ movie_results: [{ id: 7 }] });
   if (url.includes('/3/movie/7/credits')) return Response.json({ cast: [{ character: 'Sam Doe', gender: 2 }, { character: 'Max Roe', gender: 2 }] });
-  if (url.includes('generativelanguage')) return fakeGemini(JSON.parse(init.body));
+  if (url.includes('generativelanguage')) {
+    const kind = asked.length;
+    const answer = fakeGemini(JSON.parse(init.body));
+    models.add(`${asked[kind]} ${/models\/([^:]+)/.exec(url)[1]}`);
+    return answer;
+  }
   return new Response('', { status: 404 });
 };
 
@@ -170,7 +199,12 @@ test('the menu offers names, and picking them gives them', async (t) => {
   assert.match(english, /Sam: Where were you, Max\?/);
   assert.match(english, /- Max: At home\.\n- Sam: Liar!/);
   assert.match(english, /\n\[door slams\]/);
-  assert.deepEqual(asked, ['names', 'speakers', 'speakers', 'speakers', 'speakers'], 'no second translation');
+  assert.deepEqual(asked, ['speakers', 'speakers'], 'no second translation, and one search for both versions');
+
+  assert.deepEqual([...models].sort(), ['names names-model', 'speakers names-model', 'translate gemini-3.1-flash-lite']);
+  const status = await (await fetch(`${base}/status`)).json();
+  assert.deepEqual(status.speakerNames.working, []);
+  assert.equal(status.speakerNames.model, 'names-model');
 
   asked = [];
   assert.equal(await file(1), arabic);
