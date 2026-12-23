@@ -5,6 +5,7 @@ import { ADDON_VERSION, config } from '../config.js';
 import { target } from '../language/target.js';
 import { cacheStats } from '../cache/diskCache.js';
 import { namesInProgress } from '../jobs/speakerJobs.js';
+import { namesLimitedUntil } from '../speakers/askGemini.js';
 import { jobsInFlight } from '../jobs/translationJobs.js';
 import { translateTexts, translatorStatus } from '../translate/index.js';
 import { recentEvents } from '../util/log.js';
@@ -17,7 +18,7 @@ export async function status() {
     uptimeSeconds: Math.round(process.uptime()),
     target: describeTarget(),
     translator: translatorStatus(),
-    speakerNames: { on: config.speakerNames, english: config.speakerNamesEnglish, tmdbKey: config.tmdbApiKey.length > 0, model: config.namesModel, working: namesInProgress() },
+    speakerNames: { on: config.speakerNames, english: config.speakerNamesEnglish, tmdbKey: config.tmdbApiKey.length > 0, model: config.namesModel, limitedUntil: namesLimitedUntil(), working: namesInProgress() },
     cache: await cacheStats(),
     jobsInFlight: jobsInFlight(),
     recent: recentEvents().slice(0, 40),

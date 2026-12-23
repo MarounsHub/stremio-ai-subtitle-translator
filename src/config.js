@@ -22,7 +22,7 @@ const flag = (name, fallback) => {
   return fallback;
 };
 
-export const ADDON_VERSION = '1.5.0';
+export const ADDON_VERSION = '1.6.0';
 
 export const config = Object.freeze({
   port: positiveInt('PORT', 7860),
@@ -83,6 +83,10 @@ export const config = Object.freeze({
   // Who is speaking takes more thought than translating, so it can have a
   // stronger (and slower) model of its own.
   namesModel: env('NAMES_MODEL') || env('GEMINI_MODEL') || 'gemini-3.1-flash-lite',
+  // How hard it thinks: low, medium or high.
+  namesThinking: env('NAMES_THINKING').toLowerCase() || 'medium',
+  // The free tier allows five requests a minute for the stronger models.
+  namesPerMinute: positiveInt('NAMES_PER_MINUTE', 5),
 
   // Where existing Hebrew subtitles are looked up besides OpenSubtitles: the
   // public Wizdom addon. Used only when the target language is Hebrew.

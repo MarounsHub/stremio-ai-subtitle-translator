@@ -15,11 +15,12 @@ const SAFETY = ['HARASSMENT', 'HATE_SPEECH', 'SEXUALLY_EXPLICIT', 'DANGEROUS_CON
 }));
 
 export class GeminiError extends Error {
-  constructor(message, { status = 0, retryable = false } = {}) {
+  constructor(message, { status = 0, retryable = false, dailyLimit = false } = {}) {
     super(message);
     this.name = 'GeminiError';
     this.status = status;
     this.retryable = retryable;
+    this.dailyLimit = dailyLimit; // nothing more today, waiting a minute will not help
   }
 }
 
@@ -35,9 +36,10 @@ export const thinkingConfigFor = (model, level) =>
 const headers = () => ({ 'Content-Type': 'application/json', 'x-goog-api-key': config.gemini.apiKey });
 
 async function toError(res) {
-  const body = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 300);
+  const full = (await res.text().catch(() => '')).replace(/\s+/g, ' ');
+  const body = full.slice(0, 300);
   const retryable = res.status === 429 || res.status >= 500;
-  return new GeminiError(`Gemini HTTP ${res.status}: ${body}`, { status: res.status, retryable });
+  return new GeminiError(`Gemini HTTP ${res.status}: ${body}`, { status: res.status, retryable, dailyLimit: res.status === 429 && /PerDay/i.test(full) });
 }
 
 /**

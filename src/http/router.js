@@ -7,7 +7,7 @@ import { CORS, sendJson, sendText } from './respond.js';
 import { BodyError, readJsonBody } from './readBody.js';
 import { manifest } from '../routes/manifest.js';
 import { subtitlesList } from '../routes/subtitlesList.js';
-import { namedFile, subtitleFile } from '../routes/subtitleFile.js';
+import { namedFile, namedState, subtitleFile } from '../routes/subtitleFile.js';
 import { selfTest, status } from '../routes/status.js';
 import { diagGemini, diagModels } from '../routes/diagGemini.js';
 import { logEvent } from '../util/log.js';
@@ -84,8 +84,9 @@ async function routePrivate(req, res, [route, ...rest]) {
     return subtitleFile(req, res, { encodedSource: rest[0], lang: rest[1], encodedVideo: rest.length === 4 ? rest[2] : undefined });
   }
 
-  // /named/<translated|original>/<encoded source>/<source lang>/<encoded video>/named.srt
+  // /named/<translated|original>/<encoded source>/<source lang>/<encoded video>/named.srt (or state.json)
   if (route === 'named' && rest.length === 5) {
+    if (rest[4] === 'state.json') return namedState(res, { version: rest[0], encodedSource: rest[1], lang: rest[2] });
     return namedFile(req, res, { version: rest[0], encodedSource: rest[1], lang: rest[2], encodedVideo: rest[3] });
   }
 

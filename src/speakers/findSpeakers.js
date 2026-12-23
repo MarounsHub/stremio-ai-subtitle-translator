@@ -6,22 +6,25 @@ import { NAMES_SCHEMA, SPEAKER_SCHEMA, buildNamesRequest, buildSpeakerRequest } 
 import { agreeOnSpeakers } from './agree.js';
 import { countMentions, distinct, shortNames } from './names.js';
 
-// Larger than a translation batch: the answers are short, a longer stretch of
-// story tells more, and fewer requests keep clear of the free tier's limit.
-const BATCH = 240;
+// Large pieces: a longer stretch of story tells more, and the free tier
+// counts requests, only twenty a day for the stronger models.
+const LARGEST = 800;
 const BEFORE = 25;
 const AFTER = 6;
 
 // As in translate/lineIds.js: ids that do not follow each other can only be copied.
 const unitIds = (count) => Array.from({ length: count }, (_, i) => 100 + ((i * 37 + 11) % 1009));
 
-const runLimited = createSemaphore(3);
+const runLimited = createSemaphore(4);
 
 /** Where the batches of a round begin. The second round is cut elsewhere, so no line is near an edge twice. */
 const startsOf = (count, round) => {
+  if (!count) return [];
+  const pieces = Math.ceil(count / LARGEST);
+  const size = Math.ceil(count / pieces);
   const starts = [0];
-  for (let at = round ? BATCH / 2 : BATCH; at < count; at += BATCH) starts.push(at);
-  return count ? starts : [];
+  for (let at = round ? Math.ceil(size / 2) : size; at < count; at += size) starts.push(at);
+  return starts;
 };
 
 /** One round of questions over the whole file. */

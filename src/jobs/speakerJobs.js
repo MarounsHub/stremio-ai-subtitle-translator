@@ -13,7 +13,7 @@ import { target } from '../language/target.js';
 import { downloadSource } from '../sources/downloadSource.js';
 import { keyScope } from '../sources/sourceRef.js';
 import { addNames, namesToShow } from '../speakers/addNames.js';
-import { askGemini } from '../speakers/askGemini.js';
+import { askGemini, namesLimitedUntil } from '../speakers/askGemini.js';
 import { displayNames, findSpeakers } from '../speakers/findSpeakers.js';
 import { fetchCharacterList } from '../speakers/tmdb.js';
 import { toUnits } from '../speakers/units.js';
@@ -24,7 +24,7 @@ import { ensureTranslation } from './translationJobs.js';
 import { needsUpgrade } from './upgradePolicy.js';
 
 // Part of the stored file's name: raise it when the method changes, and files are made again.
-const METHOD = 'names3';
+const METHOD = 'names4';
 const MAX_CUES = 6_000;
 
 const inFlight = new Map(); // key -> Promise
@@ -41,7 +41,7 @@ export const namesInProgress = () => [...progress.values()];
 /** @param {'translated'|'original'} version */
 export const namedKey = (source, version) =>
   createHash('sha1')
-    .update(`${METHOD}|${config.namesModel}|${version === 'original' ? 'original' : keyScope(target.code)}|${source.url}`)
+    .update(`${METHOD}|${config.namesModel}|${config.namesThinking}|${version === 'original' ? 'original' : keyScope(target.code)}|${source.url}`)
     .digest('hex')
     .slice(0, 24);
 
@@ -125,6 +125,20 @@ async function produce(key, source, version, video) {
   // A file with many holes in it, or on top of a translation that will be redone, is used now but not kept.
   const keep = failed <= batches * MAX_FAILED_SHARE && !(translation && needsUpgrade(translation.meta));
   return { srt, meta, keep };
+}
+
+/**
+ * How it is going with one file, for an app that shows it.
+ * @returns {Promise<{state:'ready'|'working'|'limit'|'none', done?:number, of?:number, until?:string}>}
+ */
+export async function namesState(source, version) {
+  const key = namedKey(source, version);
+  if (await cacheGet(key)) return { state: 'ready' };
+  const until = namesLimitedUntil();
+  if (until) return { state: 'limit', until };
+  if (!inFlight.has(key)) return { state: 'none' };
+  const { done = 0, of = 0 } = progress.get(key) ?? {};
+  return { state: 'working', done, of };
 }
 
 function ensureNamed(source, version, video) {

@@ -11,7 +11,8 @@ process.env.GEMINI_API_KEY = 'gemini-key';
 process.env.TMDB_API_KEY = 'tmdb-key';
 process.env.SPEAKER_NAMES = 'on';
 process.env.SPEAKER_NAMES_ENGLISH = 'on';
-process.env.NAMES_MODEL = 'names-model';
+process.env.NAMES_MODEL = 'gemini-4-names';
+process.env.NAMES_PER_MINUTE = '60000';
 process.env.HINT_FILES = '0';
 process.env.CACHE_DIR = mkdtempSync(path.join(tmpdir(), 'names-'));
 
@@ -20,6 +21,7 @@ const { countMentions, shortNames } = await import('../src/speakers/names.js');
 const { addNames, namesToShow } = await import('../src/speakers/addNames.js');
 const { displayNames, findSpeakers } = await import('../src/speakers/findSpeakers.js');
 const { agreeOnSpeakers, toTurns } = await import('../src/speakers/agree.js');
+const { nextReset } = await import('../src/speakers/askGemini.js');
 const { toCharacters } = await import('../src/speakers/tmdb.js');
 const { handleRequest } = await import('../src/http/router.js');
 
@@ -90,7 +92,7 @@ test('files without punctuation or capitals are not taken for one long sentence'
 });
 
 test('only sure answers count, and one lost batch does not lose the rest', async () => {
-  const units = toUnits(Array.from({ length: 500 }, (_, i) => cue(1, `Line ${i}.`)));
+  const units = toUnits(Array.from({ length: 1700 }, (_, i) => cue(1, `Line ${i}.`)));
   let calls = 0;
   const ask = async ({ user }) => {
     const { lines } = JSON.parse(user);
@@ -98,12 +100,37 @@ test('only sure answers count, and one lost batch does not lose the rest', async
     return lines.map((line) => ({ id: line.id, same: 'no', who: line.text === 'Line 1.' ? 9 : 1, sure: line.text === 'Line 0.' ? 'no' : 'yes' }));
   };
   const { who, failed, batches } = await findSpeakers(units, { characters: [{ name: 'Sam', gender: 'm' }], ask });
-  assert.deepEqual([failed, batches], [1, 6]);
+  assert.deepEqual([failed, batches], [1, 7]);
   assert.deepEqual(who.slice(0, 4), [-1, -1, 0, 0]);
-  assert.equal(who[499], 0);
+  assert.equal(who[1699], 0);
   await assert.rejects(findSpeakers(units, { characters: [], ask: async () => { throw new Error('down'); } }), /down/);
   const names = await displayNames([{ name: 'Sam' }, { name: 'Max' }], [], { target: { name: 'Arabic' }, ask: async () => [{ n: 1, short: 'سام:' }] });
   assert.deepEqual(names, ['سام', '']);
+});
+
+test('Gemini 4 is asked with a level, and an option it refuses is dropped once', async () => {
+  const { askGemini } = await import('../src/speakers/askGemini.js');
+  const before = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    const { generationConfig: g } = JSON.parse(init.body);
+    sent.push([g.thinkingConfig?.thinkingLevel, Boolean(g.responseSchema)]);
+    if (g.thinkingConfig) return new Response('unsupported', { status: 400 });
+    return Response.json({ candidates: [{ content: { parts: [{ text: '[]' }] } }] });
+  };
+  try {
+    await Promise.all(['x', 'y'].map((user) => askGemini({ system: 'opt', user }, { type: 'ARRAY' })));
+    assert.deepEqual(sent[0], ['medium', true]);
+    assert.deepEqual(sent.at(-1), [undefined, true], 'the schema is not dropped along with it');
+    assert.equal(sent.filter(([level]) => !level).length, 2);
+  } finally {
+    globalThis.fetch = before;
+  }
+});
+
+test("Google's day ends at midnight in California", () => {
+  assert.equal(new Date(nextReset(new Date('2026-12-23T20:12:00Z'))).toISOString(), '2026-12-24T08:00:00.000Z');
+  assert.equal(new Date(nextReset(new Date('2026-07-01T07:00:00Z'))).toISOString(), '2026-07-02T07:00:00.000Z');
 });
 
 test('a request that failed is the only one asked again', async () => {
@@ -133,6 +160,7 @@ test('a request that failed is the only one asked again', async () => {
 const SOURCE = 'https://subs5.strem.io/en/download/1';
 const SRT = `1\n00:00:01,000 --> 00:00:02,000\nWhere were you, Max?\n\n2\n00:00:02,000 --> 00:00:03,000\n- At home.\n- Liar!\n\n3\n00:00:03,000 --> 00:00:04,000\n[door slams]\n`;
 let namesWork = true;
+let limit = false;
 let asked = [];
 let models = new Set();
 const realFetch = globalThis.fetch;
@@ -141,6 +169,10 @@ function fakeGemini(body) {
   const request = JSON.parse(body.contents[0].parts[0].text);
   const system = body.systemInstruction.parts[0].text;
   let answer;
+  if (limit && !system.startsWith('You are')) {
+    asked.push('refused');
+    return new Response(`{"error":"${'x'.repeat(400)} GenerateRequestsPerDayPerProjectPerModel"}`, { status: 429 });
+  }
   if (system.startsWith('You work out who')) {
     asked.push('speakers');
     if (!namesWork) return new Response('no', { status: 403 });
@@ -160,6 +192,7 @@ globalThis.fetch = async (input, init) => {
   if (url.startsWith('http://127.0.0.1')) return realFetch(input, init);
   if (url.startsWith('https://opensubtitles-v3')) return Response.json({ subtitles: [{ id: '1', url: SOURCE, lang: 'eng' }] });
   if (url === SOURCE) return new Response(SRT);
+  if (url === SOURCE + '2') return new Response(SRT.replace('Max', 'Maxim'));
   if (url.includes('cinemeta')) return Response.json({ meta: { name: 'Film', year: '2020', genres: ['Drama'] } });
   if (url.includes('/3/find/tt0000001')) return Response.json({ movie_results: [{ id: 7 }] });
   if (url.includes('/3/movie/7/credits')) return Response.json({ cast: [{ character: 'Sam Doe', gender: 2 }, { character: 'Max Roe', gender: 2 }] });
@@ -199,14 +232,29 @@ test('the menu offers names, and picking them gives them', async (t) => {
   assert.match(english, /Sam: Where were you, Max\?/);
   assert.match(english, /- Max: At home\.\n- Sam: Liar!/);
   assert.match(english, /\n\[door slams\]/);
-  assert.deepEqual(asked, ['speakers', 'speakers'], 'no second translation, and one search for both versions');
+  assert.deepEqual(asked, ['speakers', 'speakers', 'speakers'], 'no second translation, and one search for both versions');
 
-  assert.deepEqual([...models].sort(), ['names names-model', 'speakers names-model', 'translate gemini-3.1-flash-lite']);
+  assert.deepEqual([...models].sort(), ['names gemini-4-names', 'speakers gemini-4-names', 'translate gemini-3.1-flash-lite']);
   const status = await (await fetch(`${base}/status`)).json();
   assert.deepEqual(status.speakerNames.working, []);
-  assert.equal(status.speakerNames.model, 'names-model');
+  assert.equal(status.speakerNames.model, 'gemini-4-names');
 
   asked = [];
   assert.equal(await file(1), arabic);
   assert.deepEqual(asked, [], 'kept');
+  const state = async (i) => (await fetch(subtitles[i].url.replace('named.srt', 'state.json'))).json();
+  assert.deepEqual(await state(1), { state: 'ready' });
+
+  // Another film, and the day's limit is reached: asked once, and then left alone.
+  limit = true;
+  asked = [];
+  const other = subtitles[1].url.replace(Buffer.from(SOURCE).toString('base64url'), Buffer.from(SOURCE + '2').toString('base64url'));
+  assert.doesNotMatch(await (await fetch(other)).text(), /سام/);
+  const until = await (await fetch(other.replace('named.srt', 'state.json'))).json();
+  assert.equal(until.state, 'limit');
+  assert.ok(Date.parse(until.until) > Date.now());
+  const before = asked.filter((kind) => kind !== 'translate').length;
+  await (await fetch(other)).text();
+  assert.equal(asked.filter((kind) => kind !== 'translate').length, before);
+  assert.equal(before, 1);
 });

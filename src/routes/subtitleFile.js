@@ -10,10 +10,10 @@
 
 import { config } from '../config.js';
 import { target } from '../language/target.js';
-import { CORS, SRT_TYPE, sendSrt, sendText } from '../http/respond.js';
+import { CORS, SRT_TYPE, sendJson, sendSrt, sendText } from '../http/respond.js';
 import { decodeSource, decodeVideo } from '../sources/sourceRef.js';
 import { ensureTranslation, getCachedTranslation } from '../jobs/translationJobs.js';
-import { getCachedNamed, namedOrPlain } from '../jobs/speakerJobs.js';
+import { getCachedNamed, namedOrPlain, namesState } from '../jobs/speakerJobs.js';
 import { needsUpgrade } from '../jobs/upgradePolicy.js';
 import { noticeSrt } from '../srt/build.js';
 import { logEvent } from '../util/log.js';
@@ -69,6 +69,13 @@ export async function subtitleFile(req, res, { encodedSource, lang, encodedVideo
   // A HEAD probe must not start a held download.
   if (req.method === 'HEAD') return sendSrt(res, '', { 'Cache-Control': 'no-store' });
   return holdUntilReady(res, async () => (await ensureTranslation(source, { priority: 'interactive', video })).srt);
+}
+
+/** Whether the names of a file are ready, on their way, or have to wait for tomorrow. */
+export async function namedState(res, { version, encodedSource, lang }) {
+  const source = decodeSource(encodedSource, lang);
+  if (!config.speakerNames || !source || !['translated', 'original'].includes(version)) return sendText(res, 400, 'bad subtitle reference');
+  return sendJson(res, 200, await namesState(source, version), { 'Cache-Control': 'no-store' });
 }
 
 // Time left, after giving up on the names, to send the subtitle without them.
