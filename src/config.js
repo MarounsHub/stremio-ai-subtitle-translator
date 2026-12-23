@@ -22,7 +22,7 @@ const flag = (name, fallback) => {
   return fallback;
 };
 
-export const ADDON_VERSION = '1.2.0';
+export const ADDON_VERSION = '1.3.0';
 
 export const config = Object.freeze({
   port: positiveInt('PORT', 7860),
@@ -46,6 +46,7 @@ export const config = Object.freeze({
     strings: Object.freeze({
       addonName: env('ADDON_NAME'),
       machineLabel: env('MACHINE_LABEL'),
+      namesLabel: env('NAMES_LABEL'),
       failedNotice: env('FAILED_NOTICE'),
     }),
   }),
@@ -71,6 +72,14 @@ export const config = Object.freeze({
   hintFiles: nonNegativeInt('HINT_FILES', 3),
   // Cast list with genders (AniList) for animation.
   castLookup: flag('CAST_LOOKUP', true),
+
+  // "With names" subtitles: who is speaking, before the line. Off unless
+  // asked for; needs the TMDB key for the list of characters.
+  speakerNames: flag('SPEAKER_NAMES', false),
+  // The same for the English original. On one server is enough: with several
+  // languages it would be listed once for each of them.
+  speakerNamesEnglish: flag('SPEAKER_NAMES_ENGLISH', false),
+  tmdbApiKey: env('TMDB_API_KEY'),
 
   // Where existing Hebrew subtitles are looked up besides OpenSubtitles: the
   // public Wizdom addon. Used only when the target language is Hebrew.

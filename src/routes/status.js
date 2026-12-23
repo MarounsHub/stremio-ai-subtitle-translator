@@ -1,7 +1,7 @@
 // Owner-only diagnostics (behind the secret): is Gemini connected, how many
 // translations are stored, what happened recently. Never returns the key.
 
-import { ADDON_VERSION } from '../config.js';
+import { ADDON_VERSION, config } from '../config.js';
 import { target } from '../language/target.js';
 import { cacheStats } from '../cache/diskCache.js';
 import { jobsInFlight } from '../jobs/translationJobs.js';
@@ -16,6 +16,7 @@ export async function status() {
     uptimeSeconds: Math.round(process.uptime()),
     target: describeTarget(),
     translator: translatorStatus(),
+    speakerNames: { on: config.speakerNames, english: config.speakerNamesEnglish, tmdbKey: config.tmdbApiKey.length > 0 },
     cache: await cacheStats(),
     jobsInFlight: jobsInFlight(),
     recent: recentEvents().slice(0, 40),

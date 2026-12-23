@@ -13,6 +13,7 @@ import { target } from '../language/target.js';
 import { CORS, SRT_TYPE, sendSrt, sendText } from '../http/respond.js';
 import { decodeSource, decodeVideo } from '../sources/sourceRef.js';
 import { ensureTranslation, getCachedTranslation } from '../jobs/translationJobs.js';
+import { getCachedNamed, namedOrPlain } from '../jobs/speakerJobs.js';
 import { needsUpgrade } from '../jobs/upgradePolicy.js';
 import { noticeSrt } from '../srt/build.js';
 import { logEvent } from '../util/log.js';
@@ -31,7 +32,8 @@ const cacheControlFor = (meta) => `public, max-age=${needsUpgrade(meta) ? 300 : 
 const withTimeout = (promise, ms) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('translation timed out')), ms).unref())]);
 
-async function holdUntilReady(res, source, video) {
+/** @param {() => Promise<string>} make produces the file */
+async function holdUntilReady(res, make) {
   res.writeHead(200, HELD_HEADERS);
   res.write('\n'); // first byte now, so every proxy on the way flushes the headers
 
@@ -39,8 +41,7 @@ async function holdUntilReady(res, source, video) {
   res.on('close', () => clearInterval(keepAlive));
 
   try {
-    const { srt } = await withTimeout(ensureTranslation(source, { priority: 'interactive', video }), config.holdTimeoutMs);
-    res.end(srt);
+    res.end(await withTimeout(make(), config.holdTimeoutMs));
   } catch (error) {
     logEvent('file-failed', { error: error.message });
     // The viewer sees this as the only subtitle line, so it says what to do.
@@ -67,5 +68,20 @@ export async function subtitleFile(req, res, { encodedSource, lang, encodedVideo
 
   // A HEAD probe must not start a held download.
   if (req.method === 'HEAD') return sendSrt(res, '', { 'Cache-Control': 'no-store' });
-  return holdUntilReady(res, source, video);
+  return holdUntilReady(res, async () => (await ensureTranslation(source, { priority: 'interactive', video })).srt);
+}
+
+// Time left, after giving up on the names, to send the subtitle without them.
+const PLAIN_RESERVE_MS = 15_000;
+
+/** The same, with the speaker's name before the line. version: 'translated' or 'original' (the source as it is). */
+export async function namedFile(req, res, { version, encodedSource, lang, encodedVideo }) {
+  const source = decodeSource(encodedSource, lang);
+  const video = decodeVideo(encodedVideo);
+  if (!config.speakerNames || !source || !video || !['translated', 'original'].includes(version)) return sendText(res, 400, 'bad subtitle reference');
+
+  const cached = await getCachedNamed(source, version);
+  if (cached) return sendSrt(res, cached.srt, { 'Cache-Control': 'public, max-age=86400' });
+  if (req.method === 'HEAD') return sendSrt(res, '', { 'Cache-Control': 'no-store' });
+  return holdUntilReady(res, () => namedOrPlain(source, version, video, Math.max(10_000, config.holdTimeoutMs - PLAIN_RESERVE_MS)));
 }

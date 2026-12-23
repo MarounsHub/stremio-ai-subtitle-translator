@@ -12,6 +12,7 @@ const defaultStrings = (name) => ({
   addonName: `AI subtitles - ${name}`,
   description: `${name} subtitles translated by AI for any movie, series or anime. Self-hosted.`,
   machineLabel: `${name} - AI translation`,
+  namesLabel: `${name} - AI translation with names`,
   failedNotice: 'The translation did not succeed this time. Pick another subtitle and come back, or try again in a minute.',
 });
 

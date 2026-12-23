@@ -212,6 +212,9 @@ explanations.
 | `GOOGLE_FALLBACK` | `on` | Google Translate's public web endpoint as fallback |
 | `HINT_FILES` | `3` | Other-language files given to the model as gender hints (`0` = off) |
 | `CAST_LOOKUP` | `on` | Cast list with genders from AniList, for animation |
+| `SPEAKER_NAMES` | `off` | Offers subtitles with the speaker's name before the line. Made only when picked; needs `TMDB_API_KEY` |
+| `TMDB_API_KEY` | - | Free [TMDB](https://www.themoviedb.org) key, for the list of characters. This product uses the TMDB API but is not endorsed or certified by TMDB |
+| `SPEAKER_NAMES_ENGLISH` | `off` | Names on the English original too. One server is enough |
 | `WIZDOM_ADDON_URL` | public Wizdom addon | Extra source of existing Hebrew subtitles; `off` disables it |
 | `DIAG_ROUTES` | `off` | Diagnostics used by the quality tools - keep off unless you measure |
 | `ADDON_ID` | `community.ai-subtitles.<lang>` | Pins the addon id |

@@ -1,0 +1,153 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+
+process.env.ADDON_SECRET = 'a-secret-for-the-tests';
+process.env.TARGET_LANG = 'ara';
+process.env.GEMINI_API_KEY = 'gemini-key';
+process.env.TMDB_API_KEY = 'tmdb-key';
+process.env.SPEAKER_NAMES = 'on';
+process.env.SPEAKER_NAMES_ENGLISH = 'on';
+process.env.HINT_FILES = '0';
+process.env.CACHE_DIR = mkdtempSync(path.join(tmpdir(), 'names-'));
+
+const { splitDialogue, toUnits, withName } = await import('../src/speakers/units.js');
+const { countMentions, shortNames } = await import('../src/speakers/names.js');
+const { addNames, namesToShow } = await import('../src/speakers/addNames.js');
+const { displayNames, findSpeakers } = await import('../src/speakers/findSpeakers.js');
+const { toCharacters } = await import('../src/speakers/tmdb.js');
+const { handleRequest } = await import('../src/http/router.js');
+
+const cue = (at, text) => ({ start: `00:00:${String(at).padStart(2, '0')},000`, end: `00:00:${String(at + 1).padStart(2, '0')},000`, text });
+
+test('a dialogue is two units, a sentence over two rows is one', () => {
+  assert.deepEqual(splitDialogue('- Hi.\n- Hello.'), ['- Hi.', '- Hello.']);
+  assert.deepEqual(splitDialogue('Hi.\n- Hello.'), ['Hi.', '- Hello.']);
+  assert.deepEqual(splitDialogue('I never\nsaid that.'), ['I never\nsaid that.']);
+  assert.deepEqual(splitDialogue('- I never\nsaid that.'), ['- I never\nsaid that.']);
+  assert.equal(withName('- مرحبا', 'سامي'), '- سامي: مرحبا');
+});
+
+test('sounds, music and signs have no speaker; labels are noticed', () => {
+  const units = toUnits([cue(1, '[door slams]'), cue(2, '♪ La la ♪'), cue(3, 'JOHN: Wait!'), cue(4, 'Note: be careful'), cue(20, '(sighs) No.')]);
+  assert.deepEqual(units.map((u) => u.speech), [false, false, true, true, true]);
+  assert.deepEqual(units.map((u) => u.labelled), [false, false, true, false, false]);
+  assert.equal(units[4].gap, 15);
+});
+
+test('characters are cleaned, once each', () => {
+  const cast = [{ character: 'Tony Stark / Iron Man (voice)', gender: 2 }, { character: 'Tony Stark', gender: 2 }, { character: 'Self' }, { character: '' }, { character: 'Pepper Potts (uncredited)', gender: 1 }];
+  assert.deepEqual(toCharacters(cast), [{ name: 'Tony Stark', gender: 'm' }, { name: 'Pepper Potts', gender: 'f' }]);
+});
+
+test('short names are what people say, and never the same for two people', () => {
+  const people = [{ name: 'Dr. John Watson' }, { name: 'Mary Watson' }, { name: 'The Waiter' }, { name: 'Greg Lestrade' }];
+  const said = countMentions(people, ['Watson! Where is Watson?', "It is Watson's hat, Mary.", 'Mary? Mary!']);
+  assert.deepEqual(shortNames(people, said), ['Watson', 'Mary', 'The Waiter', 'Greg']);
+  assert.deepEqual(shortNames([{ name: 'John A' }, { name: 'John B' }], [{}, {}]), ['John A', 'John B']);
+});
+
+test('a name is shown when the speaker changes, after an unknown one and in a new scene', () => {
+  const units = toUnits([cue(1, 'a'), cue(2, 'b'), cue(3, '[noise]'), cue(4, 'c'), cue(5, 'd'), cue(6, 'e'), cue(30, 'f'), cue(31, 'MAX: g')]);
+  assert.deepEqual(namesToShow(units, [0, 0, -1, 0, -1, 0, 0, 1], ['Sam', 'Max']), ['Sam', null, null, null, null, 'Sam', 'Sam', null]);
+});
+
+test('names go to the right half, or nowhere when the halves are gone', () => {
+  const originals = ['- Hi.\n- Hello.', '- Yes.\n- No.', 'Fine.'];
+  const units = toUnits(originals.map((text, i) => cue(i + 1, text)));
+  const shown = ['Sam', 'Max', 'Sam', 'Max', 'Sam'];
+  assert.deepEqual(addNames(['- A\n- B', 'A B', 'C'], originals, units, shown), ['- Sam: A\n- Max: B', 'A B', 'Sam: C']);
+});
+
+test('only sure answers count, and one lost batch does not lose the rest', async () => {
+  const units = toUnits(Array.from({ length: 500 }, (_, i) => cue(1, `line ${i}`)));
+  let calls = 0;
+  const ask = async ({ user }) => {
+    const { lines } = JSON.parse(user);
+    if (++calls === 2) throw new Error('limit');
+    return lines.map((line, i) => ({ id: line.id, who: i === 1 ? 9 : 1, sure: i === 0 ? 'no' : 'yes' }));
+  };
+  const { who, failed, batches } = await findSpeakers(units, { characters: [{ name: 'Sam', gender: 'm' }], ask });
+  assert.deepEqual([failed, batches], [1, 3]);
+  assert.deepEqual(who.slice(0, 4), [-1, -1, 0, 0]);
+  assert.equal(who[240], -1);
+  assert.equal(who[499], 0);
+  await assert.rejects(findSpeakers(units, { characters: [], ask: async () => { throw new Error('down'); } }), /down/);
+  const names = await displayNames([{ name: 'Sam' }, { name: 'Max' }], [], { target: { name: 'Arabic' }, ask: async () => [{ n: 1, short: 'سام:' }] });
+  assert.deepEqual(names, ['سام', '']);
+});
+
+// --- the whole way, with the outside world faked ------------------------
+
+const SOURCE = 'https://subs5.strem.io/en/download/1';
+const SRT = `1\n00:00:01,000 --> 00:00:02,000\nWhere were you, Max?\n\n2\n00:00:02,000 --> 00:00:03,000\n- At home.\n- Liar!\n\n3\n00:00:03,000 --> 00:00:04,000\n[door slams]\n`;
+let namesWork = true;
+let asked = [];
+const realFetch = globalThis.fetch;
+
+function fakeGemini(body) {
+  const request = JSON.parse(body.contents[0].parts[0].text);
+  const system = body.systemInstruction.parts[0].text;
+  let answer;
+  if (system.startsWith('You work out who')) {
+    asked.push('speakers');
+    if (!namesWork) return new Response('no', { status: 403 });
+    answer = request.lines.map((line, i) => ({ id: line.id, who: [1, 2, 1, 1][i], sure: 'yes' }));
+  } else if (system.startsWith('These are the characters')) {
+    asked.push('names');
+    answer = [{ n: 1, short: 'سام' }, { n: 2, short: 'ماكس' }];
+  } else {
+    asked.push('translate');
+    answer = request.lines.map((line) => ({ id: line.id, from: '?', to: '?', ar: line.text.split('\n').map((row) => (row.startsWith('-') ? '- كلام' : 'كلام')).join('\n') }));
+  }
+  return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(answer) }] } }] });
+}
+
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  if (url.startsWith('http://127.0.0.1')) return realFetch(input, init);
+  if (url.startsWith('https://opensubtitles-v3')) return Response.json({ subtitles: [{ id: '1', url: SOURCE, lang: 'eng' }] });
+  if (url === SOURCE) return new Response(SRT);
+  if (url.includes('cinemeta')) return Response.json({ meta: { name: 'Film', year: '2020', genres: ['Drama'] } });
+  if (url.includes('/3/find/tt0000001')) return Response.json({ movie_results: [{ id: 7 }] });
+  if (url.includes('/3/movie/7/credits')) return Response.json({ cast: [{ character: 'Sam Doe', gender: 2 }, { character: 'Max Roe', gender: 2 }] });
+  if (url.includes('generativelanguage')) return fakeGemini(JSON.parse(init.body));
+  return new Response('', { status: 404 });
+};
+
+test('the menu offers names, and picking them gives them', async (t) => {
+  const server = http.createServer(handleRequest).listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}/${process.env.ADDON_SECRET}`;
+
+  const { subtitles } = await (await fetch(`${base}/subtitles/movie/tt0000001.json`)).json();
+  assert.deepEqual(subtitles.map((s) => s.lang), ['ara', 'Arabic - AI translation with names', 'English - AI speaker names']);
+  assert.equal(subtitles[1].id.replace('names-', 'ai-'), subtitles[0].id);
+  const file = async (i) => (await (await fetch(subtitles[i].url)).text()).trim().replace(/[\u202A-\u202E]/g, '');
+
+  // Names cannot be had: the subtitle comes without them, and is not kept like that.
+  namesWork = false;
+  assert.doesNotMatch(await file(1), /سام/);
+  assert.match(await file(1), /كلام/);
+  assert.match(await file(2), /Where were you, Max\?/);
+
+  namesWork = true;
+  asked = [];
+  const arabic = await file(1);
+  assert.match(arabic, /سام: كلام/);
+  assert.match(arabic, /- ماكس: كلام\n- سام: كلام/);
+  assert.doesNotMatch(await file(0), /سام/, 'the normal translation stays as it is');
+  const english = await file(2);
+  assert.match(english, /Sam: Where were you, Max\?/);
+  assert.match(english, /- Max: At home\.\n- Sam: Liar!/);
+  assert.match(english, /\n\[door slams\]/);
+  assert.deepEqual(asked, ['names', 'speakers', 'speakers'], 'no second translation');
+
+  asked = [];
+  assert.equal(await file(1), arabic);
+  assert.deepEqual(asked, [], 'kept');
+});

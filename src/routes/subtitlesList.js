@@ -12,16 +12,38 @@
 //     the file, most of the work is done.
 
 import { createHash } from 'node:crypto';
+import { config } from '../config.js';
 import { target } from '../language/target.js';
 import { resolveTarget } from '../stremio/resolveTarget.js';
 import { findSubtitles } from '../sources/catalog.js';
 import { encodeSource, encodeVideo, sourceKey } from '../sources/sourceRef.js';
 import { warmTranslation } from '../jobs/translationJobs.js';
 import { scheduleNextEpisode } from '../jobs/pretranslateNext.js';
+import { geminiConfigured } from '../translate/gemini.js';
 import { logEvent } from '../util/log.js';
 
 const fileUrl = (baseUrl, source, video) =>
   `${baseUrl}/sub/${encodeSource(source)}/${source.lang}/${encodeVideo(video)}/translated.srt`;
+
+const namedUrl = (baseUrl, source, video, version) =>
+  `${baseUrl}/named/${version}/${encodeSource(source)}/${source.lang}/${encodeVideo(video)}/named.srt`;
+
+const ENGLISH_NAMES_LABEL = 'English - AI speaker names';
+
+/**
+ * The same subtitles with the speaker's name, each under a label of its own
+ * so that no player picks one by itself. Nothing is made until it is picked.
+ * The id ends like the one without names, so an app can tell they belong together.
+ */
+function withNames(sources, baseUrl, video) {
+  if (!config.speakerNames || !config.tmdbApiKey || !geminiConfigured()) return [];
+  const entry = (kind, version, lang) => (source) => ({ id: `${kind}-${sourceKey(source)}`, url: namedUrl(baseUrl, source, video, version), lang });
+  const english = config.speakerNamesEnglish && target.code !== 'eng' ? sources.filter((source) => source.lang === 'eng') : [];
+  return [
+    ...sources.map(entry('names', 'translated', target.strings.namesLabel)),
+    ...english.map(entry('names-original', 'original', ENGLISH_NAMES_LABEL)),
+  ];
+}
 
 const shortHash = (text) => createHash('sha1').update(text).digest('hex').slice(0, 12);
 
@@ -56,6 +78,7 @@ export async function subtitlesList({ videoId, extra, baseUrl }) {
           url: fileUrl(baseUrl, source, video),
           lang: alreadyTranslated ? target.strings.machineLabel : target.code,
         })),
+        ...withNames(found.sources, baseUrl, video),
       ],
     };
   } catch (error) {
